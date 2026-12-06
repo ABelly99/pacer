@@ -45,6 +45,24 @@
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .seg button { border: 0; border-radius: 0; padding: 6px 10px; font-size: 13px; }
   .seg button.sel { background: var(--accent); color: #04121f; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 14px; margin-top: 8px; }
+  .wrow { display: grid; grid-template-columns: 24px 1fr 1fr 40px; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .wrow .n { color: var(--muted); font-size: 13px; text-align: center; }
+  .wrow.now { outline: 2px solid var(--accent); border-radius: 10px; }
+  .field { display: flex; align-items: center; gap: 6px; background: #0f1113; border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; }
+  .field input { width: 100%; background: none; border: 0; color: var(--text); font: inherit; font-size: 17px; padding: 10px 0; font-variant-numeric: tabular-nums; }
+  .field input:focus { outline: none; }
+  .field span { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .x { padding: 8px 0; color: var(--muted); }
+  .wfoot { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-top: 4px; }
+  .wfoot .field { width: 120px; }
+  .total { color: var(--muted); font-size: 14px; margin-top: 10px; }
+  .runner { text-align: center; }
+  .runner .clock { font-size: 56px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .runner .what { color: var(--muted); font-size: 14px; }
+  .runner .next { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .bar { height: 6px; background: #0f1113; border-radius: 3px; overflow: hidden; margin: 12px 0; }
+  .bar div { height: 100%; background: var(--accent); width: 0; }
 </style>
 </head>
 <body>
@@ -89,6 +107,30 @@
   <div class="label" style="display:flex;justify-content:space-between;align-items:center">
     <span>Units</span>
     <span class="seg"><button id="uKm" class="sel">km/h</button><button id="uMi">mph</button></span>
+  </div>
+
+  <div class="label">Workout</div>
+  <div class="card">
+    <div id="wEdit">
+      <div id="wSteps"></div>
+      <div class="wfoot">
+        <button id="wAdd" style="padding:10px 14px">+ Add step</button>
+        <label class="field"><span>Repeat</span><input id="wReps" type="number" inputmode="numeric" min="1" max="50" value="1"><span>×</span></label>
+      </div>
+      <div class="total" id="wTotal"></div>
+      <div class="row" style="margin-top:12px"><button class="primary ctl" id="wGo" disabled>Start workout</button></div>
+    </div>
+    <div id="wRun" class="runner hidden">
+      <div class="what" id="rWhat"></div>
+      <div class="clock" id="rClock">0:00</div>
+      <div class="next" id="rNext"></div>
+      <div class="bar"><div id="rBar"></div></div>
+      <div class="row r2">
+        <button id="rPause">Pause</button>
+        <button id="rSkip">Skip step</button>
+      </div>
+      <div class="row"><button id="rEnd">End workout</button></div>
+    </div>
   </div>
 
   <div class="label">Log</div>
@@ -265,11 +307,111 @@ $('up').onclick = () => nudge(1);
 $('down').onclick = () => nudge(-1);
 $('start').onclick = () => control([0x07]);
 $('stop').onclick = () => control([0x08, 0x01]);
-$('uKm').onclick = () => { mph = false; store.set('pacer-mph', '0'); render(); };
-$('uMi').onclick = () => { mph = true; store.set('pacer-mph', '1'); render(); };
+$('uKm').onclick = () => { mph = false; store.set('pacer-mph', '0'); render(); renderWorkout(); };
+$('uMi').onclick = () => { mph = true; store.set('pacer-mph', '1'); render(); renderWorkout(); };
+
+// ---------------- Workouts ----------------
+// A workout is a list of steps { min, kmh } plus a repeat count. Saved on the phone.
+let workout = (() => { try { return JSON.parse(store.get('pacer-workout')); } catch { return null; } })()
+  || { reps: 4, steps: [{ min: 3, kmh: 8 }, { min: 10, kmh: 2 }] };
+let run = null;   // { plan:[{min,kmh,label}], i, stepEnd, pausedLeft, timer }
+
+const saveWorkout = () => store.set('pacer-workout', JSON.stringify(workout));
+const fmt = sec => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s = sec % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0'); };
+const toKmh = v => mph ? v * KM_PER_MI : v;
+
+function renderWorkout() {
+  const box = $('wSteps'); box.innerHTML = '';
+  const u = mph ? 'mph' : 'km/h';
+  workout.steps.forEach((st, k) => {
+    const row = document.createElement('div'); row.className = 'wrow';
+    row.innerHTML = `<div class="n">${k + 1}</div>
+      <label class="field"><input type="number" inputmode="decimal" min="0.1" step="0.5" value="${+st.min}"><span>min</span></label>
+      <label class="field"><input type="number" inputmode="decimal" min="0" step="0.1" value="${+show(st.kmh)}"><span>${u}</span></label>
+      <button class="x" aria-label="Remove step">✕</button>`;
+    const [mi, sp] = row.querySelectorAll('input');
+    mi.oninput = () => { st.min = Math.max(0, parseFloat(mi.value) || 0); saveWorkout(); totals(); };
+    sp.oninput = () => { st.kmh = toKmh(Math.max(0, parseFloat(sp.value) || 0)); saveWorkout(); };
+    row.querySelector('.x').onclick = () => { workout.steps.splice(k, 1); saveWorkout(); renderWorkout(); };
+    box.appendChild(row);
+  });
+  $('wReps').value = workout.reps;
+  totals();
+}
+function totals() {
+  const once = workout.steps.reduce((a, s) => a + s.min, 0);
+  $('wTotal').textContent = workout.steps.length ? `Total: ${fmt(once * workout.reps * 60)} (${workout.steps.length} steps × ${workout.reps})` : 'Add a step to build a workout.';
+}
+$('wAdd').onclick = () => { const last = workout.steps.at(-1); workout.steps.push(last ? { ...last } : { min: 5, kmh: 5 }); saveWorkout(); renderWorkout(); };
+$('wReps').oninput = () => { workout.reps = Math.min(50, Math.max(1, parseInt($('wReps').value) || 1)); saveWorkout(); totals(); };
+
+function buildPlan() {
+  const plan = [];
+  for (let r = 1; r <= workout.reps; r++)
+    workout.steps.forEach((s, k) => { if (s.min > 0) plan.push({ ...s, label: `Round ${r}/${workout.reps} · step ${k + 1}/${workout.steps.length}` }); });
+  return plan;
+}
+
+async function startWorkout() {
+  const plan = buildPlan();
+  if (!plan.length) return;
+  run = { plan, i: -1, stepEnd: 0, pausedLeft: null, timer: setInterval(tick, 250), total: plan.reduce((a, s) => a + s.min * 60, 0) };
+  $('wEdit').classList.add('hidden'); $('wRun').classList.remove('hidden');
+  log('Workout started');
+  if (!(current > 0)) await control([0x07]);   // belt not moving: start it
+  nextStep();
+}
+function nextStep() {
+  run.i++;
+  if (run.i >= run.plan.length) return endWorkout(true);
+  const st = run.plan[run.i];
+  run.stepEnd = Date.now() + st.min * 60000;
+  run.pausedLeft = null;
+  $('rPause').textContent = 'Pause';
+  log(`Step: ${st.min} min @ ${show(st.kmh)} ${mph ? 'mph' : 'km/h'}`);
+  setSpeed(st.kmh);
+  tick();
+}
+function tick() {
+  if (!run) return;
+  const st = run.plan[run.i]; if (!st) return;
+  const left = run.pausedLeft ?? (run.stepEnd - Date.now()) / 1000;
+  if (left <= 0) return nextStep();
+  const done = run.plan.slice(0, run.i).reduce((a, s) => a + s.min * 60, 0) + (st.min * 60 - left);
+  const nx = run.plan[run.i + 1];
+  $('rWhat').textContent = `${st.label} · ${show(st.kmh)} ${mph ? 'mph' : 'km/h'}`;
+  $('rClock').textContent = fmt(left);
+  $('rNext').textContent = nx ? `Next: ${nx.min} min @ ${show(nx.kmh)} · ${fmt(run.total - done)} left in total` : 'Last step';
+  $('rBar').style.width = (100 * done / run.total).toFixed(1) + '%';
+}
+function endWorkout(finished) {
+  if (!run) return;
+  clearInterval(run.timer); run = null;
+  $('wRun').classList.add('hidden'); $('wEdit').classList.remove('hidden');
+  log(finished ? 'Workout complete 🎉' : 'Workout ended');
+  if (finished) control([0x08, 0x01]);         // stop the belt at the end
+}
+$('wGo').onclick = startWorkout;
+$('rSkip').onclick = () => run && nextStep();
+$('rEnd').onclick = () => endWorkout(false);
+$('rPause').onclick = () => {
+  if (!run) return;
+  if (run.pausedLeft == null) {                 // pause: keep time left, pause the belt
+    run.pausedLeft = (run.stepEnd - Date.now()) / 1000;
+    $('rPause').textContent = 'Resume';
+    control([0x08, 0x02]);
+  } else {                                      // resume
+    run.stepEnd = Date.now() + run.pausedLeft * 1000;
+    run.pausedLeft = null;
+    $('rPause').textContent = 'Pause';
+    control([0x07]).then(() => setSpeed(run.plan[run.i].kmh));
+  }
+};
 
 if (!navigator.bluetooth) { $('nobt').classList.remove('hidden'); $('connect').disabled = true; }
 render();
+renderWorkout();
 </script>
 </body>
 </html>
