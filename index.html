@@ -71,6 +71,14 @@ button:disabled { opacity: .35; cursor: default; }
 .wk .bar { height: 5px; background: var(--track); border-radius: 3px; overflow: hidden; margin: 10px 0; }
 .wk .bar div { height: 100%; width: 0; background: var(--accent); transition: width .3s linear; }
 .wk .btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+#app.distrun .wk .btns { grid-template-columns: repeat(2, 1fr); }
+#app.distrun #rSkip { display: none; }
+.chips { display: grid; grid-template-columns: repeat(3, 1fr) 1.4fr; gap: 8px; margin-bottom: 8px; }
+.chips button.sel { background: var(--accent); color: var(--onaccent); border-color: transparent; }
+.chips .field input { padding: 9px 0; }
+.drow { display: grid; grid-template-columns: 1fr 1.2fr; gap: 8px; }
+.dtime { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.dmode { margin-bottom: 8px; }
 .wk .btns button { background: var(--btn); border: var(--border); border-radius: 10px; padding: 8px 0; font-size: 13px; font-weight: 600; }
 
 .controls { flex: none; display: grid; grid-template-columns: 1fr 1.35fr 1fr; gap: 10px; margin-top: 12px; }
@@ -297,6 +305,22 @@ button:disabled { opacity: .35; cursor: default; }
     <div class="shead"><h2>Pacer</h2><button class="sbtn" id="close">Done</button></div>
     <div id="nobt" class="warn hidden">This browser can't use Bluetooth. On iPhone, open this page in the <b>Bluefy</b> app.</div>
 
+    <div class="sec">Distance run</div>
+    <div class="chips" id="dChips">
+      <button class="sbtn" data-km="1">1</button><button class="sbtn" data-km="3">3</button><button class="sbtn" data-km="5">5</button>
+      <label class="field"><input id="dCustom" type="number" inputmode="decimal" min="0.1" step="0.1" placeholder="Other"><span class="dU">km</span></label>
+    </div>
+    <div class="seg dmode"><button id="dmSpeed">Set speed</button><button id="dmTime">Set goal time</button></div>
+    <div class="drow">
+      <label class="field" id="dSpeedBox"><span>Speed</span><input id="dSpeed" type="number" inputmode="decimal" min="0.5" step="0.1"><span id="dSpeedU">km/h</span></label>
+      <div class="dtime hidden" id="dTimeBox">
+        <label class="field"><input id="dMin" type="number" inputmode="numeric" min="0" step="1"><span>min</span></label>
+        <label class="field"><input id="dSec" type="number" inputmode="numeric" min="0" max="59" step="1"><span>s</span></label>
+      </div>
+      <button class="sbtn primary ctl" id="dGo" disabled>Run 1 km</button>
+    </div>
+    <div class="total" id="dInfo"></div>
+
     <div class="sec">Workout</div>
     <div id="wSteps"></div>
     <div class="wfoot">
@@ -512,6 +536,7 @@ function setSpeed(kmh) {
 function nudge(dir) {
   const step = mph ? 0.1 * KM_PER_MI : Math.max(range.inc, 0.1);
   setSpeed((target ?? current ?? range.min) + dir * step);
+  if (run?.mode === 'dist') run.kmh = target;
 }
 
 let wakeLock = null;
@@ -546,7 +571,7 @@ async function connect() {
     log('Connected to ' + (device.name || 'treadmill'));
     keepAwake();
     await send([0x00]);
-    render(); renderPresets();
+    render(); renderPresets(); renderDrun();
   } catch (err) { log('Error: ' + err.message); setConnected(false, 'Connect'); }
 }
 
@@ -620,17 +645,26 @@ function tick() {
 }
 function endWorkout(finished) {
   if (!run) return;
+  const wasDist = run.mode === 'dist';
   clearInterval(run.timer); run = null;
-  app.classList.remove('running');
+  app.classList.remove('running', 'distrun');
   log(finished ? 'Workout complete 🎉' : 'Workout ended');
-  if (finished) control([0x08, 0x01]);
+  if (finished && wasDist) { control([0x08, 0x02]); tripleBeep(); }
+  else if (finished) control([0x08, 0x01]);
   render();
 }
 $('wGo').onclick = startWorkout;
-$('rSkip').onclick = () => run && nextStep();
+$('rSkip').onclick = () => run && run.mode !== 'dist' && nextStep();
 $('rEnd').onclick = () => endWorkout(false);
 $('rPause').onclick = () => {
   if (!run) return;
+  if (run.mode === 'dist') {
+    run.paused = !run.paused;
+    $('rPause').textContent = run.paused ? 'Resume' : 'Pause';
+    if (run.paused) control([0x08, 0x02]);
+    else control([0x07]).then(() => run && setSpeed(run.kmh));
+    return distTick();
+  }
   if (run.pausedLeft == null) {
     run.pausedLeft = (run.stepEnd - Date.now()) / 1000;
     $('rPause').textContent = 'Resume';
@@ -642,6 +676,95 @@ $('rPause').onclick = () => {
   }
 };
 
+// ================= Distance run =================
+// Distance is stored in km; shown in km or mi depending on units.
+let drun = Object.assign({ km: 1, kmh: 8, mode: 'speed', sec: 450 },
+  (() => { try { return JSON.parse(store.get('pacer-drun')); } catch { return null; } })());
+// Speed to use: either the one typed in, or the one needed to finish in the goal time.
+const drunKmh = () => drun.mode === 'time' ? drun.km / (drun.sec / 3600) : drun.kmh;
+const saveDrun = () => store.set('pacer-drun', JSON.stringify(drun));
+const showDist = km => +(mph ? km / KM_PER_MI : km).toFixed(2);
+const dUnit = () => mph ? 'mi' : 'km';
+
+function renderDrun() {
+  document.querySelectorAll('#dChips button').forEach(b => {
+    b.textContent = b.dataset.km;
+    b.classList.toggle('sel', Math.abs(showDist(drun.km) - +b.dataset.km) < 0.005);
+  });
+  const isPreset = [...document.querySelectorAll('#dChips button')].some(b => b.classList.contains('sel'));
+  if (document.activeElement !== $('dCustom')) $('dCustom').value = isPreset ? '' : showDist(drun.km);
+  document.querySelectorAll('.dU').forEach(e => e.textContent = dUnit());
+  if (document.activeElement !== $('dSpeed')) $('dSpeed').value = +show(drun.kmh);
+  $('dSpeedU').textContent = unit();
+  const timeMode = drun.mode === 'time';
+  $('dmSpeed').classList.toggle('sel', !timeMode); $('dmTime').classList.toggle('sel', timeMode);
+  $('dSpeedBox').classList.toggle('hidden', timeMode); $('dTimeBox').classList.toggle('hidden', !timeMode);
+  if (document.activeElement !== $('dMin')) $('dMin').value = Math.floor(drun.sec / 60);
+  if (document.activeElement !== $('dSec')) $('dSec').value = Math.round(drun.sec % 60);
+  $('dGo').textContent = `Run ${showDist(drun.km)} ${dUnit()}`;
+  const kmh = drunKmh();
+  if (!timeMode) $('dInfo').textContent = kmh > 0 ? `About ${fmt(drun.km / kmh * 3600)} at ${show(kmh)} ${unit()}` : '';
+  else if (kmh > range.max) $('dInfo').textContent = `Needs ${show(kmh)} ${unit()}: faster than the treadmill's max (${show(range.max)}). You'll finish in ${fmt(drun.km / range.max * 3600)}.`;
+  else $('dInfo').textContent = `You'll run at ${show(Math.max(range.min, kmh))} ${unit()} (pace ${fmt(3600 / (mph ? kmh / KM_PER_MI : kmh))} per ${dUnit()})`;
+}
+$('dmSpeed').onclick = () => { drun.mode = 'speed'; saveDrun(); renderDrun(); };
+$('dmTime').onclick = () => { drun.mode = 'time'; saveDrun(); renderDrun(); };
+$('dMin').oninput = $('dSec').oninput = () => {
+  const t = (parseInt($('dMin').value) || 0) * 60 + Math.min(59, parseInt($('dSec').value) || 0);
+  if (t > 0) { drun.sec = t; saveDrun(); renderDrun(); }
+};
+
+// Triple beep at the finish. The audio context is unlocked when Run is tapped (iOS needs a tap).
+let actx = null;
+function unlockAudio() { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch {} }
+function tripleBeep() {
+  navigator.vibrate?.([200, 120, 200, 120, 400]);
+  if (!actx) return;
+  const t0 = actx.currentTime + 0.05;
+  [0, 0.32, 0.64].forEach((d, k) => {
+    const o = actx.createOscillator(), g = actx.createGain(), len = k === 2 ? 0.45 : 0.2;
+    o.type = 'square'; o.frequency.value = 1320;
+    g.gain.setValueAtTime(0.0001, t0 + d);
+    g.gain.exponentialRampToValueAtTime(0.35, t0 + d + 0.01);
+    g.gain.setValueAtTime(0.35, t0 + d + len - 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + len);
+    o.connect(g).connect(actx.destination); o.start(t0 + d); o.stop(t0 + d + len + 0.02);
+  });
+}
+document.querySelectorAll('#dChips button').forEach(b => b.onclick = () => {
+  const v = +b.dataset.km; drun.km = mph ? v * KM_PER_MI : v; saveDrun(); renderDrun();
+});
+$('dCustom').oninput = () => { const v = parseFloat($('dCustom').value); if (v > 0) { drun.km = mph ? v * KM_PER_MI : v; saveDrun(); renderDrun(); } };
+$('dSpeed').oninput = () => { const v = parseFloat($('dSpeed').value); if (v > 0) { drun.kmh = toKmh(v); saveDrun(); renderDrun(); } };
+
+async function startDistance() {
+  if (run) endWorkout(false);
+  // Count distance ourselves from the belt speed the treadmill reports, so it works
+  // even on treadmills that don't send distance, and pausing never counts.
+  unlockAudio();
+  run = { mode: 'dist', goalM: drun.km * 1000, doneM: 0, kmh: Math.min(range.max, Math.max(range.min, drunKmh())), paused: false, progress: 0,
+          last: Date.now(), timer: setInterval(distTick, 250) };
+  app.classList.add('running', 'distrun'); app.classList.remove('open');
+  $('rPause').textContent = 'Pause';
+  log(`Distance run: ${showDist(drun.km)} ${dUnit()} @ ${show(run.kmh)} ${unit()}`);
+  if (!(current > 0)) await control([0x07]);
+  setSpeed(run.kmh); distTick();
+}
+function distTick() {
+  if (!run || run.mode !== 'dist') return;
+  const now = Date.now(), dt = (now - run.last) / 1000; run.last = now;
+  if (!run.paused && current > 0) run.doneM += current / 3.6 * dt;
+  if (run.doneM >= run.goalM) { run.doneM = run.goalM; return endWorkout(true); }
+  const leftM = run.goalM - run.doneM, per = mph ? 1609.344 : 1000;
+  run.progress = run.doneM / run.goalM;
+  $('rWhat').textContent = `${run.paused ? 'Paused · ' : ''}${showDist(run.goalM / 1000)} ${dUnit()} @ ${show(run.kmh)} ${unit()}`;
+  $('rClock').textContent = `${(run.doneM / per).toFixed(2)} ${dUnit()}`;
+  $('rNext').textContent = `${(leftM / per).toFixed(2)} ${dUnit()} left` + (current > 0.2 && !run.paused ? ` · about ${fmt(leftM / (current / 3.6))}` : '');
+  $('rBar').style.width = (100 * run.progress).toFixed(1) + '%';
+  $('arc').style.strokeDashoffset = 100 - run.progress * 100;
+}
+$('dGo').onclick = startDistance;
+
 // ================= Wiring =================
 $('connect').onclick = connect;
 $('up').onclick = () => nudge(1);
@@ -649,13 +772,13 @@ $('down').onclick = () => nudge(-1);
 $('go').onclick = () => (current || 0) > 0.2 ? control([0x08, 0x01]) : control([0x07]);
 $('menu').onclick = () => app.classList.add('open');
 $('close').onclick = $('scrim').onclick = () => app.classList.remove('open');
-const setUnits = v => { mph = v; store.set('pacer-mph', v ? '1' : '0'); render(); renderPresets(); renderWorkout(); };
+const setUnits = v => { mph = v; store.set('pacer-mph', v ? '1' : '0'); render(); renderPresets(); renderWorkout(); renderDrun(); };
 $('uKm').onclick = () => setUnits(false);
 $('uMi').onclick = () => setUnits(true);
 
 if (!navigator.bluetooth) { $('nobt').classList.remove('hidden'); $('status').textContent = 'No Bluetooth'; }
 applyTheme(ti, false);
-render(); renderPresets(); renderWorkout();
+render(); renderPresets(); renderWorkout(); renderDrun();
 </script>
 </body>
 </html>
