@@ -131,6 +131,22 @@ button:disabled { opacity: .35; cursor: default; }
 .warn { background: #3a240c; color: #ffd39a; border-radius: 12px; padding: 10px 12px; font-size: 13px; margin-top: 8px; }
 .hidden { display: none !important; }
 
+/* ============ History ============ */
+.hrow { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; width: 100%; text-align: left; margin-bottom: 6px; padding: 10px 12px; }
+.hrow .t { font-size: 14px; font-weight: 700; }
+.hrow .s { font-size: 12px; color: var(--muted); font-weight: 500; }
+.hrow .d { font-size: 15px; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.hd { position: fixed; inset: 0; z-index: 12; background: var(--sheet); color: var(--fg); overflow-y: auto;
+  padding: max(14px, env(safe-area-inset-top)) 18px max(24px, env(safe-area-inset-bottom)); display: none; }
+#app.detail .hd { display: block; }
+.hd .stats { margin: 14px 0; }
+.chartbox { position: relative; background: var(--card); border: var(--border); border-radius: 14px; padding: 10px 6px 4px; }
+.chartbox canvas { display: block; width: 100%; height: 220px; touch-action: none; }
+.tip { position: absolute; top: 4px; transform: translateX(-50%); background: var(--fg); color: var(--sheet); font-size: 12px; font-weight: 700;
+  padding: 4px 8px; border-radius: 8px; white-space: nowrap; pointer-events: none; font-variant-numeric: tabular-nums; }
+.hd .del { width: 100%; margin-top: 16px; color: var(--danger); }
+
 /* ============ 1. Studio: clean, athletic ============ */
 #app[data-theme="studio"] { --bg: radial-gradient(120% 80% at 50% 30%, #1a1f26 0%, #0b0d10 70%); }
 
@@ -330,6 +346,12 @@ button:disabled { opacity: .35; cursor: default; }
     <div class="total" id="wTotal"></div>
     <button class="sbtn primary ctl" id="wGo" style="width:100%" disabled>Start workout</button>
 
+    <div class="sec">History</div>
+    <div id="hList"></div>
+    <div class="two"><button class="sbtn" id="hSave">Save file</button><button class="sbtn" id="hLoad">Load file</button></div>
+    <input type="file" id="hFile" class="hidden">
+    <div class="total" id="hInfo">Saves everything to save.pworkouts. Load it back on any phone.</div>
+
     <div class="sec">Quick speeds</div>
     <div class="grid4" id="presets"></div>
 
@@ -341,6 +363,20 @@ button:disabled { opacity: .35; cursor: default; }
 
     <div class="sec">Log</div>
     <div id="log"></div>
+  </div>
+  <div class="hd" id="hd">
+    <div class="shead"><h2 id="hdTitle"></h2><button class="sbtn" id="hdClose">Close</button></div>
+    <div class="total" id="hdSub"></div>
+    <div class="stats">
+      <div class="stat"><div class="v" id="hdDist"></div><div class="l" id="hdDistL">km</div></div>
+      <div class="stat"><div class="v" id="hdTime"></div><div class="l">Time</div></div>
+      <div class="stat"><div class="v" id="hdAvg"></div><div class="l">Avg speed</div></div>
+      <div class="stat"><div class="v" id="hdMax"></div><div class="l">Top speed</div></div>
+    </div>
+    <div class="sec" id="hdChartL">Speed (km/h) over time</div>
+    <div class="chartbox"><canvas id="hdChart"></canvas><div class="tip hidden" id="hdTip"></div></div>
+    <div class="total" id="hdPace"></div>
+    <button class="sbtn del" id="hdDel">Delete this run</button>
   </div>
 </div>
 <div class="toast" id="toast"><b id="toastName"></b><span id="toastWho"></span></div>
@@ -402,7 +438,7 @@ document.querySelectorAll('#themes button').forEach((b, k) => b.onclick = () => 
 // Swipe left/right anywhere on the main screen (not in the settings sheet)
 let sx = null, sy = null;
 app.addEventListener('touchstart', e => {
-  if (app.classList.contains('open')) return;
+  if (app.classList.contains('open') || app.classList.contains('detail')) return;
   sx = e.touches[0].clientX; sy = e.touches[0].clientY;
 }, { passive: true });
 app.addEventListener('touchend', e => {
@@ -411,7 +447,7 @@ app.addEventListener('touchend', e => {
   sx = null;
   if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) applyTheme(ti + (dx < 0 ? 1 : -1), true);
 });
-document.addEventListener('touchmove', e => { if (!e.target.closest('.sheet')) e.preventDefault(); }, { passive: false });
+document.addEventListener('touchmove', e => { if (!e.target.closest('.sheet, .hd')) e.preventDefault(); }, { passive: false });
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return;
   if (e.key === 'ArrowRight') applyTheme(ti + 1, true);
@@ -615,6 +651,7 @@ function buildPlan() {
 async function startWorkout() {
   const plan = buildPlan(); if (!plan.length) return;
   run = { plan, i: -1, stepEnd: 0, pausedLeft: null, progress: 0, timer: setInterval(tick, 250), total: plan.reduce((a, s) => a + s.min * 60, 0) };
+  recStart('workout', `Workout · ${workout.steps.length} steps × ${workout.reps}`);
   app.classList.add('running'); app.classList.remove('open');
   log('Workout started');
   if (!(current > 0)) await control([0x07]);
@@ -647,6 +684,7 @@ function endWorkout(finished) {
   if (!run) return;
   const wasDist = run.mode === 'dist';
   clearInterval(run.timer); run = null;
+  if (rec && rec.type !== 'free') recFinish(finished);
   app.classList.remove('running', 'distrun');
   log(finished ? 'Workout complete 🎉' : 'Workout ended');
   if (finished && wasDist) { control([0x08, 0x02]); tripleBeep(); }
@@ -744,6 +782,7 @@ async function startDistance() {
   unlockAudio();
   run = { mode: 'dist', goalM: drun.km * 1000, doneM: 0, kmh: Math.min(range.max, Math.max(range.min, drunKmh())), paused: false, progress: 0,
           last: Date.now(), timer: setInterval(distTick, 250) };
+  recStart('distance', ''); rec.goalM = run.goalM;
   app.classList.add('running', 'distrun'); app.classList.remove('open');
   $('rPause').textContent = 'Pause';
   log(`Distance run: ${showDist(drun.km)} ${dUnit()} @ ${show(run.kmh)} ${unit()}`);
@@ -765,6 +804,175 @@ function distTick() {
 }
 $('dGo').onclick = startDistance;
 
+// ================= History & recording =================
+// Every run is recorded: workouts, distance runs, and quick runs (belt moving > 1 minute).
+// Speed is sampled every 5 s (and sooner when it changes) so it can be charted later.
+const HKEY = 'pacer-history', LIVEKEY = 'pacer-live';
+const loadJSON = k => { try { return JSON.parse(store.get(k)); } catch { return null; } };
+let hist = loadJSON(HKEY) || [];
+let rec = null, hShown = 10, hOpen = null;
+const saveHist = () => store.set(HKEY, JSON.stringify(hist));
+
+function recStart(type, name) {
+  if (rec) recFinish(false);
+  rec = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), start: Date.now(), type, name,
+          distM: 0, moveSec: 0, maxKmh: 0, samples: [[0, +(current || 0).toFixed(2)]], last: Date.now(), stillSince: null };
+}
+function recFinish(done) {
+  const r = rec; rec = null; store.set(LIVEKEY, '');
+  if (!r) return;
+  const end = r.stillSince || r.last;
+  if (r.moveSec < (r.type === 'free' ? 60 : 10)) return;          // too short to keep
+  const samples = r.samples.filter(([t]) => t <= (end - r.start) / 1000 + 1);
+  hist.unshift({ id: r.id, start: r.start, type: r.type, name: r.name, done: !!done,
+    durSec: Math.round((end - r.start) / 1000), moveSec: Math.round(r.moveSec), distM: Math.round(r.distM),
+    avgKmh: +(r.distM / r.moveSec * 3.6).toFixed(2), maxKmh: r.maxKmh, samples, ...(r.goalM ? { goalM: r.goalM } : {}) });
+  saveHist(); renderHist();
+  log(`Saved run: ${(r.distM / 1000).toFixed(2)} km`);
+}
+let liveSave = 0;
+setInterval(() => {
+  const kmh = cp ? current || 0 : 0, moving = kmh > 0.2, now = Date.now();
+  if (!rec) { if (moving) recStart('free', 'Quick run'); else return; }
+  if (!cp) return recFinish(false);                                  // disconnected
+  const dt = Math.min(5, (now - rec.last) / 1000); rec.last = now;
+  if (moving) { rec.distM += kmh / 3.6 * dt; rec.moveSec += dt; rec.maxKmh = Math.max(rec.maxKmh, kmh); rec.stillSince = null; }
+  else rec.stillSince ??= now;
+  const t = Math.round((now - rec.start) / 1000), lastS = rec.samples.at(-1);
+  if (t - lastS[0] >= 5 || (t > lastS[0] && Math.abs(kmh - lastS[1]) >= 0.3)) rec.samples.push([t, +kmh.toFixed(2)]);
+  if (rec.type === 'free' && rec.stillSince && now - rec.stillSince > 60000) return recFinish(false); // stopped 1 min
+  if (++liveSave % 10 === 0) store.set(LIVEKEY, JSON.stringify(rec));   // survives closing the app
+}, 1000);
+// A run that was in progress when the app closed is saved on next open.
+(() => { const r = loadJSON(LIVEKEY); if (r?.samples) { rec = r; rec.stillSince ??= r.last; recFinish(false); } })();
+
+const fmtDist = m => (m / (mph ? 1609.344 : 1000)).toFixed(2);
+const runTitle = h => h.type === 'distance' ? `${fmtDist(h.goalM || h.distM)} ${dUnit()} run` : h.name;
+const runDate = ts => new Date(ts).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+function renderHist() {
+  const box = $('hList'); box.innerHTML = '';
+  if (!hist.length) { box.innerHTML = '<div class="total">No runs yet. Runs save automatically.</div>'; return; }
+  hist.slice(0, hShown).forEach(h => {
+    const b = document.createElement('button'); b.className = 'sbtn hrow';
+    b.innerHTML = `<div class="t"></div><div class="d"></div><div class="s"></div><div class="s" style="text-align:right"></div>`;
+    const [t, d, s, s2] = b.children;
+    t.textContent = runTitle(h) + (h.done ? ' ✓' : '');
+    d.textContent = `${fmtDist(h.distM)} ${dUnit()}`;
+    s.textContent = runDate(h.start);
+    s2.textContent = `${fmt(h.moveSec)} · ${show(h.avgKmh)} ${unit()}`;
+    b.onclick = () => openRun(h);
+    box.appendChild(b);
+  });
+  if (hist.length > hShown) {
+    const m = document.createElement('button'); m.className = 'sbtn'; m.style.width = '100%'; m.style.marginBottom = '8px';
+    m.textContent = `Show more (${hist.length - hShown})`; m.onclick = () => { hShown += 20; renderHist(); };
+    box.appendChild(m);
+  }
+}
+
+function openRun(h) {
+  hOpen = h;
+  $('hdTitle').textContent = runTitle(h);
+  $('hdSub').textContent = runDate(h.start) + (h.type === 'free' ? '' : h.done ? ' · Completed' : ' · Ended early');
+  $('hdDist').textContent = fmtDist(h.distM); $('hdDistL').textContent = dUnit();
+  $('hdTime').textContent = fmt(h.moveSec);
+  $('hdAvg').textContent = show(h.avgKmh); $('hdMax').textContent = show(h.maxKmh);
+  $('hdChartL').textContent = `Speed (${unit()}) over time`;
+  $('hdPace').textContent = h.avgKmh > 0.5 ? `Average pace ${fmt(3600 / (mph ? h.avgKmh / KM_PER_MI : h.avgKmh))} per ${dUnit()}` +
+    (h.durSec - h.moveSec > 5 ? ` · paused ${fmt(h.durSec - h.moveSec)}` : '') : '';
+  app.classList.add('detail');
+  $('hdTip').classList.add('hidden');
+  requestAnimationFrame(() => drawRun(h, null));
+}
+// Speed-over-time line: one series in the theme accent, recessive grid, dashed average, touch to read values.
+function drawRun(h, hoverX) {
+  const c = $('hdChart'), w = c.clientWidth, ht = c.clientHeight, dpr = devicePixelRatio || 1;
+  if (!w) return;
+  c.width = w * dpr; c.height = ht * dpr;
+  const g = c.getContext('2d'); g.scale(dpr, dpr);
+  const css = getComputedStyle(app), acc = css.getPropertyValue('--accent').trim(), muted = css.getPropertyValue('--muted').trim();
+  const grid = css.getPropertyValue('--track').trim();
+  const conv = v => mph ? v / KM_PER_MI : v;
+  const pts = h.samples.map(([t, v]) => [t, conv(v)]);
+  const T = Math.max(60, pts.at(-1)?.[0] || 60);
+  const top = Math.max(2, Math.ceil(conv(h.maxKmh) / 2) * 2);
+  const L = 30, R = 10, Tp = 8, B = 22, pw = w - L - R, ph = ht - Tp - B;
+  const X = t => L + t / T * pw, Y = v => Tp + ph - v / top * ph;
+  g.font = '11px ' + css.getPropertyValue('--font'); g.fillStyle = muted; g.lineWidth = 1;
+  const ystep = top <= 6 ? 1 : top <= 12 ? 2 : 4;
+  for (let v = 0; v <= top; v += ystep) {
+    g.strokeStyle = grid; g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(w - R, Y(v)); g.stroke();
+    g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillText(v, L - 6, Y(v));
+  }
+  const xstep = [60, 120, 300, 600, 900, 1800, 3600].find(s => T / s <= 6) || 3600;
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  for (let t = 0; t <= T; t += xstep) g.fillText(fmt(t), X(t), ht - B + 6);
+  if (pts.length < 2) return;
+  // average line
+  const avg = conv(h.avgKmh);
+  g.setLineDash([4, 4]); g.strokeStyle = muted; g.beginPath(); g.moveTo(L, Y(avg)); g.lineTo(w - R, Y(avg)); g.stroke(); g.setLineDash([]);
+  g.textAlign = 'left'; g.textBaseline = 'bottom'; g.fillText('avg', L + 4, Y(avg) - 2);
+  // speed line (stepped: the belt holds a speed until it is changed)
+  g.beginPath();
+  pts.forEach(([t, v], k) => { if (!k) g.moveTo(X(t), Y(v)); else { g.lineTo(X(t), Y(pts[k - 1][1])); g.lineTo(X(t), Y(v)); } });
+  g.strokeStyle = acc; g.lineWidth = 2; g.lineJoin = 'round'; g.stroke();
+  // hover / touch readout
+  const tip = $('hdTip');
+  if (hoverX == null) { tip.classList.add('hidden'); return; }
+  const tt = Math.max(0, Math.min(T, (hoverX - L) / pw * T));
+  let k = pts.findIndex(p => p[0] > tt); k = k < 0 ? pts.length - 1 : Math.max(0, k - 1);
+  const [, v] = pts[k], px = X(tt);
+  g.strokeStyle = muted; g.lineWidth = 1; g.beginPath(); g.moveTo(px, Tp); g.lineTo(px, Tp + ph); g.stroke();
+  g.fillStyle = acc; g.beginPath(); g.arc(px, Y(v), 5, 0, 7); g.fill();
+  g.strokeStyle = css.getPropertyValue('--card').trim() || '#000'; g.lineWidth = 2; g.stroke();
+  tip.textContent = `${fmt(tt)} · ${v.toFixed(1)} ${unit()}`;
+  tip.style.left = Math.max(60, Math.min(w - 54, px + 6)) + 'px';
+  tip.classList.remove('hidden');
+}
+const chartMove = e => { if (!hOpen) return; const r = $('hdChart').getBoundingClientRect(); drawRun(hOpen, e.clientX - r.left); };
+$('hdChart').addEventListener('pointerdown', chartMove);
+$('hdChart').addEventListener('pointermove', e => { if (e.pointerType === 'mouse' || e.buttons) chartMove(e); });
+$('hdChart').addEventListener('pointerleave', () => hOpen && drawRun(hOpen, null));
+$('hdClose').onclick = () => { app.classList.remove('detail'); hOpen = null; };
+$('hdDel').onclick = () => {
+  if (!hOpen || !confirm('Delete this run?')) return;
+  hist = hist.filter(h => h.id !== hOpen.id); saveHist(); renderHist();
+  app.classList.remove('detail'); hOpen = null;
+};
+
+// ---- Save / load file (save.pworkouts) ----
+async function saveFile() {
+  const data = JSON.stringify({ app: 'pacer', version: 1, saved: new Date().toISOString(), runs: hist,
+    settings: { workout, drun, mph, theme: THEMES[ti].id } });
+  const file = new File([data], 'save.pworkouts', { type: 'application/octet-stream' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = 'save.pworkouts';
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+async function loadFile(f) {
+  try {
+    const d = JSON.parse(await f.text());
+    if (d.app !== 'pacer' || !Array.isArray(d.runs)) throw new Error('not a Pacer save file');
+    const have = new Set(hist.map(h => h.id));
+    const add = d.runs.filter(h => h && h.id && Array.isArray(h.samples) && !have.has(h.id));
+    hist = hist.concat(add).sort((a, b) => b.start - a.start); saveHist();
+    const st = d.settings || {};
+    if (st.workout?.steps) { workout = st.workout; saveWorkout(); }
+    if (st.drun?.km) { drun = Object.assign(drun, st.drun); saveDrun(); }
+    if (typeof st.mph === 'boolean') setUnits(st.mph);
+    const k = THEMES.findIndex(t => t.id === st.theme); if (k >= 0) applyTheme(k, false);
+    renderWorkout(); renderDrun(); renderHist();
+    $('hInfo').textContent = `Loaded: ${add.length} new run${add.length === 1 ? '' : 's'} (${d.runs.length - add.length} already here). Settings restored.`;
+  } catch (e) { $('hInfo').textContent = 'Could not load that file: ' + e.message; }
+}
+$('hSave').onclick = saveFile;
+$('hLoad').onclick = () => $('hFile').click();
+$('hFile').onchange = () => { const f = $('hFile').files[0]; if (f) loadFile(f); $('hFile').value = ''; };
+
 // ================= Wiring =================
 $('connect').onclick = connect;
 $('up').onclick = () => nudge(1);
@@ -772,13 +980,13 @@ $('down').onclick = () => nudge(-1);
 $('go').onclick = () => (current || 0) > 0.2 ? control([0x08, 0x01]) : control([0x07]);
 $('menu').onclick = () => app.classList.add('open');
 $('close').onclick = $('scrim').onclick = () => app.classList.remove('open');
-const setUnits = v => { mph = v; store.set('pacer-mph', v ? '1' : '0'); render(); renderPresets(); renderWorkout(); renderDrun(); };
+const setUnits = v => { mph = v; store.set('pacer-mph', v ? '1' : '0'); render(); renderPresets(); renderWorkout(); renderDrun(); renderHist(); };
 $('uKm').onclick = () => setUnits(false);
 $('uMi').onclick = () => setUnits(true);
 
 if (!navigator.bluetooth) { $('nobt').classList.remove('hidden'); $('status').textContent = 'No Bluetooth'; }
 applyTheme(ti, false);
-render(); renderPresets(); renderWorkout(); renderDrun();
+render(); renderPresets(); renderWorkout(); renderDrun(); renderHist();
 </script>
 </body>
 </html>
